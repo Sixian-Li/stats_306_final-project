@@ -1,0 +1,62 @@
+# Where Work Pays: U.S. Wages, Inflation, and Geography
+
+DATASCI 306 (Fall 2026) final project: a 3-tab interactive R Shiny data story built on official U.S. Bureau of Labor Statistics (BLS) data.
+
+> Research focus and questions: _TBD_
+
+## Quick start
+
+Requires R >= 4.1.0 (4.4.x or 4.5.x recommended).
+
+```r
+install.packages(c(
+  "httr2", "jsonlite", "tidyverse", "readxl", "scales",
+  "broom", "shiny", "shinydashboard", "ggridges"
+))
+```
+
+From the project folder:
+
+```sh
+Rscript fetch_bls_data.R   # downloads the BLS CSVs into data/
+```
+
+Then in the R console (not the shell):
+
+```r
+shiny::runApp()
+```
+
+Optional: a free BLS API key raises the request limits. Put `BLS_API_KEY=your_key` in a local `.Renviron` file (git-ignored) or export it before running the fetch script.
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `fetch_bls_data.R` | Downloads the four BLS datasets into `data/`. Run it locally; `app.R` never calls the BLS API. |
+| `app.R` | The Shiny app: data cleaning and hypothesis test at the top, then UI, then server (charts first, `lm()` model last). |
+| `data/` | CSVs produced by `fetch_bls_data.R` (about 61 MB; see the table below). |
+| `references/canvas_specification/final_project_spec.md` | Full assignment specification (Markdown copy of the Canvas page). This is the authoritative requirements document. |
+| `references/starter/starter_README.html` | README shipped in the instructor's starter zip; same text as the spec. |
+| `docs/` | Team notes, including a plain-language project overview. |
+
+## Data sources
+
+All data comes from the U.S. Bureau of Labor Statistics. The first four files are the starter datasets; the rest come from the optional blocks enabled in `fetch_bls_data.R`.
+
+| File | Contents | Rows |
+|---|---|---|
+| `bls_timeseries.csv` | 14 monthly series, 2015–2025 (long format): CPI (all items, core, food, shelter, energy, gasoline), avg hourly earnings, nonfarm payrolls, unemployment rate (overall and white), JOLTS openings, hires, quits and layoffs | 1,848 |
+| `bls_qcew_county.csv` | County employment, establishments and wages, 2024 annual, total plus 12 private NAICS sectors | 30,624 |
+| `bls_oews_national.csv` | Occupational employment and wage percentiles, U.S., May 2024 | 1,403 |
+| `bls_oews_msa.csv` | Same, for 393 metro areas | 150,176 |
+| `bls_qcew_county_2023.csv` | Same layout as the 2024 QCEW file, for 2023 | 32,252 |
+| `bls_qcew_county_2024q1.csv` | QCEW 2024 Q1 (quarterly columns: `qtrly_estabs`, `month1..3_emplvl`, `avg_wkly_wage`) | 32,020 |
+| `bls_oews_state.csv` | OEWS for 50 states, DC and territories | 37,609 |
+| `bls_oews_nonmetro.csv` | OEWS for 137 nonmetropolitan areas | 48,828 |
+
+Known gaps: CPI (except gasoline) and both unemployment rates are `NA` for 2025-10-01 (2025 lapse in appropriations; see the `footnotes` column).
+
+`fetch_bls_data.R` forces HTTP/1.1 because `api.bls.gov` currently sends a malformed header over HTTP/2 that makes R's curl fail.
+
+Source: U.S. Bureau of Labor Statistics.

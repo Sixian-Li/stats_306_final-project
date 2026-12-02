@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+
+# R / RStudio session files
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+
+# Secrets: BLS_API_KEY belongs in .Renviron, never in the repo
+.Renviron
+.env
+
+# renv: commit renv.lock, not the local package library
+renv/library/
+renv/staging/
+renv/local/
+
+# Posit / rsconnect deployment records (contain account info)
+rsconnect/
+
+# Canvas "Save Page As" snapshots embed personal account data and session tokens.
+# Keep only the Markdown spec in the repo.
+references/**/Final Project.html
+references/**/Final Project_files/
+references/**/*_files/
+
+# Local agent session index
+.agent-history.md
+.agent-history.lock
+
+# Scratch output
+Rplots.pdf

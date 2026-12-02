@@ -35,6 +35,11 @@ dir.create("data", showWarnings = FALSE, recursive = TRUE)
 
 BLS_USER_AGENT <- "Mozilla/5.0 (compatible; StudentResearchProject/1.0; +https://www.bls.gov)"
 
+# Force HTTP/1.1 (libcurl CURL_HTTP_VERSION_1_1 = 2). Over HTTP/2, api.bls.gov
+# sends a malformed "route-id" header that makes R's curl abort with
+# "Stream error in the HTTP/2 framing layer".
+BLS_HTTP_VERSION <- 2L
+
 # ==============================================================================
 # 1. TIME SERIES: CPI, CES, Unemployment, and JOLTS (via BLS Public Data API)
 # The BLS API returns nested JSON (max 10 yrs / 25 series per request in v1, or
@@ -55,8 +60,8 @@ series_map <- c(
   "JTS000000000000000QUL"  = "JOLTS_Quits_k",
   "JTS000000000000000LDL"  = "JOLTS_Layoffs_Discharges_k"
   # Optional: add more BLS series IDs from https://www.bls.gov/help/hlpforma.htm
-  # , "LNS14000003"    = "Unemployment_Rate_White_Pct"
-  # , "CUSR0000SETB01" = "CPI_Gasoline_All_Types"
+  , "LNS14000003"    = "Unemployment_Rate_White_Pct"
+  , "CUSR0000SETB01" = "CPI_Gasoline_All_Types"
 )
 
 fetch_bls_timeseries <- function(series_map, start_year = 2015, end_year = 2025) {
@@ -88,6 +93,7 @@ fetch_bls_timeseries <- function(series_map, start_year = 2015, end_year = 2025)
 
       resp <- request(url) |>
         req_user_agent(BLS_USER_AGENT) |>
+        req_options(http_version = BLS_HTTP_VERSION) |>
         req_body_json(payload) |>
         req_timeout(30) |>
         req_retry(max_tries = 3) |>
@@ -139,16 +145,16 @@ qcew_industries <- c(
   "44_45" = "Retail_Trade",
   "51"    = "Information_Tech_Media",
   "62"    = "Healthcare_Social_Assistance"
-  # Optional additional sectors - uncomment any you want to include:
-  # , "31_33" = "Manufacturing"
-  # , "72"    = "Accommodation_Food_Services"
-  # , "52"    = "Finance_Insurance"
-  # , "54"    = "Professional_Scientific_Tech_Services"
-  # , "21"    = "Mining_Oil_Gas_Extraction"
-  # , "23"    = "Construction"
-  # , "48_49" = "Transportation_Warehousing"
-  # , "61"    = "Educational_Services_Private"
-  # , "71"    = "Arts_Entertainment_Recreation"
+  # Additional sectors (enabled for this project):
+  , "31_33" = "Manufacturing"
+  , "72"    = "Accommodation_Food_Services"
+  , "52"    = "Finance_Insurance"
+  , "54"    = "Professional_Scientific_Tech_Services"
+  , "21"    = "Mining_Oil_Gas_Extraction"
+  , "23"    = "Construction"
+  , "48_49" = "Transportation_Warehousing"
+  , "61"    = "Educational_Services_Private"
+  , "71"    = "Arts_Entertainment_Recreation"
 )
 
 fetch_qcew_counties <- function(year = 2024, quarter = "a", industries = qcew_industries) {
@@ -161,6 +167,7 @@ fetch_qcew_counties <- function(year = 2024, quarter = "a", industries = qcew_in
 
     resp <- request(url) |>
       req_user_agent(BLS_USER_AGENT) |>
+      req_options(http_version = BLS_HTTP_VERSION) |>
       req_timeout(60) |>
       req_retry(max_tries = 3) |>
       req_perform()
@@ -221,6 +228,7 @@ fetch_oews_zip <- function(two_digit_year = "24", geo_suffix = "ma", file_keywor
 
   request(url) |>
     req_user_agent(BLS_USER_AGENT) |>
+    req_options(http_version = BLS_HTTP_VERSION) |>
     req_timeout(120) |>
     req_retry(max_tries = 3) |>
     req_perform(path = tmp_zip)
@@ -261,18 +269,22 @@ write_csv(oews_nat, "data/bls_oews_national.csv")
 message(sprintf("Saved data/bls_oews_national.csv (%d rows)", nrow(oews_nat)))
 
 # ------------------------------------------------------------------------------
-# Optional extra datasets - uncomment any lines below to download:
+# Optional extra datasets (enabled for this project):
 # ------------------------------------------------------------------------------
 # 1) OEWS Statewide occupational wages (May 2024):
-# oews_state <- fetch_oews_zip("24", "st")
-# write_csv(oews_state, "data/bls_oews_state.csv")
+oews_state <- fetch_oews_zip("24", "st")
+write_csv(oews_state, "data/bls_oews_state.csv")
+message(sprintf("Saved data/bls_oews_state.csv (%d rows)", nrow(oews_state)))
 
 # 2) OEWS Nonmetropolitan / Balance-of-State areas (May 2024):
-# oews_nonmetro <- fetch_oews_zip("24", "ma", file_keyword = "bos")
-# write_csv(oews_nonmetro, "data/bls_oews_nonmetro.csv")
+oews_nonmetro <- fetch_oews_zip("24", "ma", file_keyword = "bos")
+write_csv(oews_nonmetro, "data/bls_oews_nonmetro.csv")
+message(sprintf("Saved data/bls_oews_nonmetro.csv (%d rows)", nrow(oews_nonmetro)))
 
 # 3) Prior-year or quarterly QCEW county wages (e.g., 2023 annual or 2024 Q1):
-# qcew_2023 <- fetch_qcew_counties(year = 2023, quarter = "a")
-# write_csv(qcew_2023, "data/bls_qcew_county_2023.csv")
-# qcew_q1 <- fetch_qcew_counties(year = 2024, quarter = "1")
-# write_csv(qcew_q1, "data/bls_qcew_county_2024q1.csv")
+qcew_2023 <- fetch_qcew_counties(year = 2023, quarter = "a")
+write_csv(qcew_2023, "data/bls_qcew_county_2023.csv")
+message(sprintf("Saved data/bls_qcew_county_2023.csv (%d rows)", nrow(qcew_2023)))
+qcew_q1 <- fetch_qcew_counties(year = 2024, quarter = "1")
+write_csv(qcew_q1, "data/bls_qcew_county_2024q1.csv")
+message(sprintf("Saved data/bls_qcew_county_2024q1.csv (%d rows)", nrow(qcew_q1)))
