@@ -4,7 +4,8 @@
 #   1. Time Series (CPI, CES, Unemployment, JOLTS): BLS Public API returns JSON
 #      in year chunks/batches -> parsed, combined into one tibble, saved as CSV.
 #   2. QCEW County Wages: BLS Slice API returns per-industry CSVs -> filtered to
-#      county-level rows, combined across sectors, saved as CSV.
+#      county-level rows, combined across sectors, saved as CSV. The national
+#      US000 rows of the same CSVs are saved separately (Task 3 benchmark).
 #   3. OEWS National & Metro Wages: BLS publishes ZIPs with Excel (.xlsx) files
 #      -> unzipped, suppression markers converted to NA, saved as CSV.
 # Run once locally from the project directory:  Rscript fetch_bls_data.R
@@ -212,6 +213,64 @@ message("Fetching QCEW county-level wages...")
 qcew_df <- fetch_qcew_counties(year = 2024, quarter = "a")
 write_csv(qcew_df, "data/bls_qcew_county.csv")
 message(sprintf("Saved data/bls_qcew_county.csv (%d rows)", nrow(qcew_df)))
+
+
+# ==============================================================================
+# 2b. QCEW US000: Official National Benchmarks (Task 3 Verification)
+# Each per-industry CSV above also carries BLS's own national row
+# (area_fips == "US000"; own_code 5 = private sector). fetch_qcew_counties()
+# drops that row so counties are never double-counted, so it is saved separately
+# here. app.R compares its county-summed weighted averages against these rows.
+# ==============================================================================
+fetch_qcew_us000 <- function(year = 2024, quarter = "a", industries = qcew_industries) {
+  # The 12 private NAICS sectors only ("10" is the all-ownership total, not a sector)
+  industries <- industries[names(industries) != "10"]
+
+  map(names(industries), function(code) {
+    label <- industries[[code]]
+    url <- sprintf("https://data.bls.gov/cew/data/api/%d/%s/industry/%s.csv", year, quarter, code)
+    message("  Downloading QCEW ", year, " US000 - ", label)
+
+    resp <- request(url) |>
+      req_user_agent(BLS_USER_AGENT) |>
+      req_options(http_version = BLS_HTTP_VERSION) |>
+      req_timeout(60) |>
+      req_retry(max_tries = 3) |>
+      req_perform()
+
+    df <- read_csv(
+      resp_body_string(resp),
+      col_types = cols(
+        area_fips       = col_character(),
+        own_code        = col_character(),
+        industry_code   = col_character(),
+        disclosure_code = col_character(),
+        .default        = col_guess()
+      ),
+      show_col_types = FALSE
+    ) |>
+      filter(area_fips == "US000", own_code == "5")
+
+    if (nrow(df) != 1) {
+      stop("Expected exactly 1 US000 private-sector row for industry ", code,
+           " but found ", nrow(df), call. = FALSE)
+    }
+
+    df |>
+      mutate(industry_label = label) |>
+      select(any_of(c(
+        "area_fips", "own_code", "industry_code", "industry_label",
+        "agglvl_code", "year", "qtr",
+        "annual_avg_estabs", "annual_avg_emplvl",
+        "total_annual_wages", "annual_avg_wkly_wage", "avg_annual_pay"
+      )))
+  }) |> list_rbind()
+}
+
+message("Fetching QCEW US000 national benchmarks...")
+qcew_us000 <- fetch_qcew_us000(year = 2024, quarter = "a")
+write_csv(qcew_us000, "data/bls_qcew_us000.csv")
+message(sprintf("Saved data/bls_qcew_us000.csv (%d rows)", nrow(qcew_us000)))
 
 
 # ==============================================================================
