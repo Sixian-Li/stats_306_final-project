@@ -17,7 +17,7 @@ Requires R >= 4.1.0 (4.4.x or 4.5.x recommended).
 ```r
 install.packages(c(
   "httr2", "jsonlite", "tidyverse", "readxl", "scales",
-  "broom", "shiny", "shinydashboard", "ggridges"
+  "broom", "shiny", "shinydashboard", "ggridges", "usmap"
 ))
 ```
 
