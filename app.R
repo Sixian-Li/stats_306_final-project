@@ -128,11 +128,42 @@ longest_run <- function(dates, flag) {
   list(n = runs$lengths[best], from = dates[starts[best]], to = dates[ends[best]])
 }
 
-# Plot text does not wrap by itself, so a long subtitle would run off a narrow
-# plot. wrap_px() breaks text to fit the plot's current pixel width (each chart
-# gets its width from Shiny), given the approximate pixels per character.
-wrap_px <- function(text, width_px, px_per_char) {
-  str_wrap(text, width = max(25, floor((width_px - 40) / px_per_char)))
+# Plot text does not wrap by itself, and the default font differs between
+# computers: the Linux server that hosts the deployed app draws wider letters than
+# macOS or Windows, so a subtitle that fits on a laptop is cut off online. The
+# helpers below therefore MEASURE text with the font of the graphics device that
+# is drawing the plot, instead of assuming a number of pixels per character.
+
+# Width in inches of each string at a font size (in points). Inside renderPlot()
+# a device is always open, so the real font is measured; with no device open
+# (e.g. when a plot function is called from the console) a cautious estimate is used.
+text_width_in <- function(strings, size_pt, bold = FALSE) {
+  if (dev.cur() == 1) return(nchar(strings) * size_pt * (if (bold) 0.66 else 0.60) / 72)
+  strwidth(strings, units = "inches", cex = size_pt / par("ps"), font = if (bold) 2 else 1)
+}
+
+# Break text into lines that fit a plot `width_px` wide (Shiny reports the width of
+# each plot in CSS pixels, 96 to the inch). Words are added to a line until the
+# next one would not fit.
+wrap_px <- function(text, width_px, size_pt, bold = FALSE) {
+  max_in <- 0.97 * (width_px - 40) / 96          # 40 px of plot margin, 3% safety
+  words  <- str_split(text, " ")[[1]]
+  widths <- text_width_in(words, size_pt, bold)
+  space  <- text_width_in(" ", size_pt, bold)
+  lines  <- character(0)
+  line   <- words[1]
+  line_w <- widths[1]
+  for (i in seq_along(words)[-1]) {
+    if (line_w + space + widths[i] > max_in) {   # next word does not fit: start a new line
+      lines  <- c(lines, line)
+      line   <- words[i]
+      line_w <- widths[i]
+    } else {
+      line   <- paste(line, words[i])
+      line_w <- line_w + space + widths[i]
+    }
+  }
+  paste(c(lines, line), collapse = "\n")
 }
 
 # Title + subtitle + the required BLS source caption, wrapped to the plot width.
@@ -143,9 +174,10 @@ bls_labs <- function(title, subtitle, width_px = 900, source_detail = NULL, note
   if (!is.null(note)) caption <- paste(caption, note)
   list(
     labs(
-      title    = wrap_px(title,    width_px, 9.3),
-      subtitle = wrap_px(subtitle, width_px, 7.0),
-      caption  = wrap_px(caption,  width_px, 6.0),
+      # font sizes set by theme_bls(): title 13.5 pt bold, subtitle 11.2 pt, caption 9.5 pt
+      title    = wrap_px(title,    width_px, 13.5, bold = TRUE),
+      subtitle = wrap_px(subtitle, width_px, 11.2),
+      caption  = wrap_px(caption,  width_px, 9.5),
       ...
     ),
     theme(plot.title.position = "plot", plot.caption.position = "plot",
@@ -155,8 +187,8 @@ bls_labs <- function(title, subtitle, width_px = 900, source_detail = NULL, note
 
 # Number of rows a top legend needs so that it is never wider than the plot
 legend_rows <- function(labels, width_px) {
-  needed_px <- sum(nchar(labels)) * 6.8 + length(labels) * 40
-  max(1, ceiling(needed_px / (width_px - 40)))
+  needed_in <- sum(text_width_in(labels, 9.6)) + 0.5 * length(labels)   # 9.6 pt labels + key and gap
+  max(1, ceiling(needed_in / ((width_px - 40) / 96)))
 }
 
 # Colors: validated colorblind-safe set (every pair stays distinguishable)
@@ -1584,7 +1616,7 @@ ui <- dashboardPage(
             title = "Chart 4: Grouped Bar Chart - Hires, Quits and Layoffs by Year",
             status = "primary", solidHeader = TRUE, width = 12,
             div(class = "control-hint", "Sidebar control: Years."),
-            plotOutput("chart_4", height = 380),
+            plotOutput("chart_4", height = 400),
             div(class = "insight", tags$b("Insight: "), uiOutput("insight_4", inline = TRUE))
           )
         ),
@@ -1684,14 +1716,17 @@ ui <- dashboardPage(
         fluidRow(
           box(
             title = "Linear Trend Plot (geom_smooth(method = 'lm'))",
-            status = "primary", solidHeader = TRUE, width = 6,
-            plotOutput("lm_trend_plot", height = 460),
+            status = "primary", solidHeader = TRUE, width = 12,
+            plotOutput("lm_trend_plot", height = 440),
             div(class = "insight", tags$b("Insight: "), uiOutput("insight_trend", inline = TRUE))
-          ),
+          )
+        ),
+
+        fluidRow(
           box(
             title = "Residual Diagnostic Plot (Residuals vs. Fitted)",
-            status = "primary", solidHeader = TRUE, width = 6,
-            plotOutput("lm_resid_plot", height = 460),
+            status = "primary", solidHeader = TRUE, width = 12,
+            plotOutput("lm_resid_plot", height = 440),
             div(class = "insight", tags$b("Diagnostics & Limitations: "), uiOutput("insight_resid", inline = TRUE))
           )
         )
