@@ -103,7 +103,7 @@ pct_sign <- function(x, digits = 1) {                                           
   x <- round(x, digits)
   ifelse(x == 0, pct(0, digits), sprintf(paste0("%+.", digits, "f%%"), x))      # never "-0.0%"
 }
-fmt_p    <- function(p) ifelse(p < 0.001, "< 0.001", sprintf("%.3f", p))             # table cells
+fmt_p    <- function(p) ifelse(p < 0.001, "<\u00a00.001", sprintf("%.3f", p))        # table cells (\u00a0 = no line break)
 p_text   <- function(p) ifelse(p < 0.001, "p &lt; 0.001", sprintf("p = %.3f", p))    # inside HTML sentences
 
 # "Apr 2022" built from base R's month.abb, so labels stay English on any computer
