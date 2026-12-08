@@ -208,10 +208,12 @@ col_ink    <- "#191919"   # outlines and reference lines
 # created here is available inside `server()` below. app.R only reads the CSVs
 # that fetch_bls_data.R saved into data/ and never contacts the BLS API.
 #
-# Datasets used (2 of the 4 BLS datasets, plus the official national check rows):
-#   bls_timeseries.csv   monthly national series, 2015-2025        -> Q1, Q2, Q3
-#   bls_qcew_county.csv  2024 county employment & wages by industry -> Q4, Q5
-#   bls_qcew_us000.csv   BLS's own national (US000) rows            -> Task 3 check
+# Datasets used (2 of the 4 BLS datasets, plus two small check files):
+#   bls_timeseries.csv        monthly national series, 2015-2025         -> Q1, Q2, Q3
+#   bls_qcew_county.csv       2024 county employment & wages by industry -> Q4, Q5
+#   bls_qcew_us000.csv        BLS's own national (US000) rows            -> Task 3 check
+#   bls_qcew_county_2023.csv  the same county file one year earlier      -> outlier check
+# The OEWS files in data/ are not used.
 #
 # --- STEP 1a: Load CSVs from data/ -------------------------------------------
 # area_fips must be read as text, otherwise "01001" (Autauga County, AL) becomes 1001.
@@ -223,6 +225,11 @@ qcew_raw <- read_csv(
 ts_raw <- read_csv("data/bls_timeseries.csv", show_col_types = FALSE)
 us000_raw <- read_csv(
   "data/bls_qcew_us000.csv",
+  col_types = cols(area_fips = col_character(), industry_code = col_character(), .default = col_guess()),
+  show_col_types = FALSE
+)
+qcew_2023_raw <- read_csv(
+  "data/bls_qcew_county_2023.csv",
   col_types = cols(area_fips = col_character(), industry_code = col_character(), .default = col_guess()),
   show_col_types = FALSE
 )
@@ -310,6 +317,35 @@ qcew_clean <- qcew_step4 |>
 # BLS keeps confidential are simply absent from the file (there is no flag column),
 # which is why each industry has a different number of counties.
 
+# ---- Upper-tail outlier check: the same county-industry cell one year earlier ----
+# A weekly wage that is several times last year's value for the same county and
+# industry is far more likely a reporting anomaly or a one-off payment than a real
+# raise (a normal year-over-year change is a few percent). Such rows are FLAGGED,
+# not deleted: they stay in the charts and in the regression, are named in the text,
+# and are left out of "highest-paying county" lists.
+anomaly_ratio <- 3     # flag: 2024 weekly wage more than 3 times the 2023 value
+qcew_prior_year <- qcew_2023_raw |>
+  distinct(area_fips, industry_label, .keep_all = TRUE) |>
+  transmute(area_fips, industry_label,
+            wkly_wage_2023 = annual_avg_wkly_wage,
+            emplvl_2023    = annual_avg_emplvl)
+
+qcew_clean <- qcew_clean |>
+  left_join(qcew_prior_year, by = c("area_fips", "industry_label")) |>
+  mutate(
+    wage_vs_2023 = annual_avg_wkly_wage / wkly_wage_2023,
+    # compared only where both years have 50+ workers, so tiny noisy cells are not flagged
+    comparable   = !is.na(wage_vs_2023) & annual_avg_emplvl >= 50 & emplvl_2023 >= 50,
+    wage_anomaly = comparable & wage_vs_2023 > anomaly_ratio
+  )
+wage_anomalies <- qcew_clean |> filter(wage_anomaly) |> arrange(desc(wage_vs_2023))
+
+# "Montgomery County, IL ($8,024, 21 times its 2023 value)" for each flagged row
+anomaly_text <- function(rows) {
+  and_list(sprintf("%s (%s, %s times its 2023 value)", rows$county_label,
+                   usd(rows$annual_avg_wkly_wage), formatC(rows$wage_vs_2023, format = "f", digits = 1)))
+}
+
 # ---- Official BLS national rows (bls_qcew_us000.csv) -------------------------
 us000 <- us000_raw |>
   transmute(industry_label,
@@ -351,8 +387,10 @@ top100_total_share <- 100 * sum(qcew_total$annual_avg_emplvl[qcew_total$area_fip
 audit_tbl <- tibble(
   Dataset = c(
     rep("bls_timeseries.csv", 3),
-    rep("bls_qcew_county.csv", 6),
-    "bls_qcew_us000.csv"
+    rep("bls_qcew_county.csv", 7),
+    "bls_qcew_us000.csv",
+    "bls_qcew_county_2023.csv",
+    "bls_oews_*.csv"
   ),
   `Audit check / cleaning step` = c(
     sprintf("Raw file: %d monthly series x %d months (long format: dollars, %%, thousands, index points)",
@@ -371,7 +409,13 @@ audit_tbl <- tibble(
     sprintf("Clean file: %s counties x %d industries. %s rows have fewer than 50 workers: kept (the regression uses them) but hidden in county charts by the employment slider",
             comma(n_distinct(qcew_clean$area_fips)), n_distinct(qcew_clean$industry),
             comma(sum(qcew_clean$annual_avg_emplvl < 50))),
-    "Official national (US000) private-sector rows, one per industry; used only to verify Task 3"
+    sprintf("Upper-tail outlier check against the 2023 file: of %s county-industry cells with 50+ workers in both years, %d have a 2024 weekly wage more than %d times their 2023 value (largest jump: %s in %s, %s vs. %s in 2023). Flagged, not removed: named in the text and left out of highest-paying county lists",
+            comma(sum(qcew_clean$comparable)), nrow(wage_anomalies), anomaly_ratio,
+            wage_anomalies$industry[1], wage_anomalies$county_label[1],
+            usd(wage_anomalies$annual_avg_wkly_wage[1]), usd(wage_anomalies$wkly_wage_2023[1])),
+    "Official national (US000) private-sector rows, one per industry; used only to verify Task 3",
+    "Same county file one year earlier; used only for the outlier check above",
+    "Not used in this project, so the OEWS issues (suppressed and top-coded wages, o_group double-counting) do not apply"
   ),
   `Rows removed` = c(
     "-", "0", "-",
@@ -381,13 +425,16 @@ audit_tbl <- tibble(
     comma(nrow(qcew_step2) - nrow(qcew_step3)),
     comma(nrow(qcew_step3) - nrow(qcew_step4)),
     "-",
+    "0",
+    "-",
+    "-",
     "-"
   ),
   `Rows left` = c(
     comma(nrow(ts_raw)), comma(nrow(ts_long)), comma(nrow(ts_wide)),
     comma(nrow(qcew_raw)), comma(nrow(qcew_step1)), comma(nrow(qcew_step2)),
-    comma(nrow(qcew_step3)), comma(nrow(qcew_step4)), comma(nrow(qcew_clean)),
-    comma(nrow(us000))
+    comma(nrow(qcew_step3)), comma(nrow(qcew_step4)), comma(nrow(qcew_clean)), comma(nrow(qcew_clean)),
+    comma(nrow(us000)), comma(nrow(qcew_2023_raw)), "-"
   )
 )
 
@@ -488,49 +535,70 @@ my_test_annual_summary <- broom::tidy(my_test_annual)
 #   H0: no linear association (rho = 0);  H1: rho is not 0
 cor_all  <- cor.test(~ JOLTS_Job_Openings_k + Unemployment_Rate_Pct, data = ts_wide)
 cor_post <- cor.test(~ JOLTS_Job_Openings_k + Unemployment_Rate_Pct, data = filter(ts_wide, year >= 2021))
-cor_all_summary  <- broom::tidy(cor_all)
-cor_post_summary <- broom::tidy(cor_post)
+
+# Robustness check, for the same reason as above: both series move slowly, so
+# each month is almost a copy of the month before and the monthly p-value is too
+# optimistic. Repeat the test with one value per year.
+cor_data_annual <- ts_wide |>
+  group_by(year) |>
+  summarise(JOLTS_Job_Openings_k  = mean(JOLTS_Job_Openings_k, na.rm = TRUE),
+            Unemployment_Rate_Pct = mean(Unemployment_Rate_Pct, na.rm = TRUE),
+            .groups = "drop")
+cor_annual <- cor.test(~ JOLTS_Job_Openings_k + Unemployment_Rate_Pct, data = cor_data_annual)
+
+cor_all_summary    <- broom::tidy(cor_all)
+cor_annual_summary <- broom::tidy(cor_annual)
+cor_post_summary   <- broom::tidy(cor_post)
+
+# How slowly the two series move: correlation between each month and the month before
+month_to_month <- function(x) cor(x[-1], x[-length(x)], use = "complete.obs")
+openings_persistence     <- month_to_month(ts_wide$JOLTS_Job_Openings_k)
+unemployment_persistence <- month_to_month(ts_wide$Unemployment_Rate_Pct)
 
 decision    <- function(p) if_else(p < 0.05, "Reject H0", "Fail to reject H0")
 lower_first <- function(x) paste0(tolower(str_sub(x, 1, 1)), str_sub(x, 2))
 
-hypothesis_tbl <- tibble(
-  Test = c(
-    "Welch two-sample t-test (primary, Q1)",
-    "Welch t-test on yearly averages (robustness check)",
-    "Pearson correlation test (Q3), all months",
-    "Pearson correlation test (Q3), 2021 onward"
-  ),
-  `Groups / variables` = c(
-    "Monthly real hourly wage, 2021-2025 vs. 2015-2019 (2020 excluded)",
-    "Yearly average real hourly wage, 2021-2025 vs. 2015-2019",
-    "Job openings vs. unemployment rate",
-    "Job openings vs. unemployment rate"
-  ),
-  `Sample size` = c(
-    sprintf("%d vs. %d months", sum(test_data$era == "2021-2025"), sum(test_data$era == "2015-2019")),
-    sprintf("%d vs. %d years", sum(test_data_annual$era == "2021-2025"), sum(test_data_annual$era == "2015-2019")),
-    sprintf("%d months", cor_all_summary$parameter + 2),
-    sprintf("%d months", cor_post_summary$parameter + 2)
-  ),
-  Estimate = c(
-    sprintf("Difference %s/hour (95%% CI %s to %s)", usd(my_test_summary$estimate, 0.01),
-            usd(my_test_summary$conf.low, 0.01), usd(my_test_summary$conf.high, 0.01)),
-    sprintf("Difference %s/hour (95%% CI %s to %s)", usd(my_test_annual_summary$estimate, 0.01),
-            usd(my_test_annual_summary$conf.low, 0.01), usd(my_test_annual_summary$conf.high, 0.01)),
-    sprintf("r = %.2f (95%% CI %.2f to %.2f)", cor_all_summary$estimate, cor_all_summary$conf.low, cor_all_summary$conf.high),
-    sprintf("r = %.2f (95%% CI %.2f to %.2f)", cor_post_summary$estimate, cor_post_summary$conf.low, cor_post_summary$conf.high)
-  ),
-  `Test statistic` = c(
-    sprintf("t = %.2f, df = %.1f", my_test_summary$statistic, my_test_summary$parameter),
-    sprintf("t = %.2f, df = %.1f", my_test_annual_summary$statistic, my_test_annual_summary$parameter),
-    sprintf("t = %.2f, df = %d", cor_all_summary$statistic, cor_all_summary$parameter),
-    sprintf("t = %.2f, df = %d", cor_post_summary$statistic, cor_post_summary$parameter)
-  ),
-  `p-value` = fmt_p(c(my_test_summary$p.value, my_test_annual_summary$p.value,
-                      cor_all_summary$p.value, cor_post_summary$p.value)),
-  `Decision at alpha = 0.05` = decision(c(my_test_summary$p.value, my_test_annual_summary$p.value,
-                                          cor_all_summary$p.value, cor_post_summary$p.value))
+# One table row per correlation test
+cor_row <- function(test_name, variables, summary, unit) {
+  tibble(
+    Test                       = test_name,
+    `Groups / variables`       = variables,
+    `Sample size`              = sprintf("%d %s", as.integer(summary$parameter + 2), unit),
+    Estimate                   = sprintf("r = %.2f (95%% CI %.2f to %.2f)", summary$estimate, summary$conf.low, summary$conf.high),
+    `Test statistic`           = sprintf("t = %.2f, df = %d", summary$statistic, as.integer(summary$parameter)),
+    `p-value`                  = fmt_p(summary$p.value),
+    `Decision at alpha = 0.05` = decision(summary$p.value)
+  )
+}
+# One table row per t-test
+ttest_row <- function(test_name, variables, sample_size, summary) {
+  tibble(
+    Test                       = test_name,
+    `Groups / variables`       = variables,
+    `Sample size`              = sample_size,
+    Estimate                   = sprintf("Difference %s/hour (95%% CI %s to %s)", usd(summary$estimate, 0.01),
+                                         usd(summary$conf.low, 0.01), usd(summary$conf.high, 0.01)),
+    `Test statistic`           = sprintf("t = %.2f, df = %.1f", summary$statistic, summary$parameter),
+    `p-value`                  = fmt_p(summary$p.value),
+    `Decision at alpha = 0.05` = decision(summary$p.value)
+  )
+}
+
+hypothesis_tbl <- bind_rows(
+  ttest_row("Welch two-sample t-test (primary, Q1)",
+            "Monthly real hourly wage, 2021-2025 vs. 2015-2019 (2020 excluded)",
+            sprintf("%d vs. %d months", sum(test_data$era == "2021-2025"), sum(test_data$era == "2015-2019")),
+            my_test_summary),
+  ttest_row("Welch t-test on yearly averages (robustness check)",
+            "Yearly average real hourly wage, 2021-2025 vs. 2015-2019",
+            sprintf("%d vs. %d years", sum(test_data_annual$era == "2021-2025"), sum(test_data_annual$era == "2015-2019")),
+            my_test_annual_summary),
+  cor_row("Pearson correlation test (Q3), all months",
+          "Job openings vs. unemployment rate", cor_all_summary, "months"),
+  cor_row("Pearson correlation on yearly averages (robustness check)",
+          "Yearly average job openings vs. yearly average unemployment rate", cor_annual_summary, "years"),
+  cor_row("Pearson correlation test (Q3), 2021 onward",
+          "Job openings vs. unemployment rate", cor_post_summary, "months")
 )
 # --- END STEP 2 --------------------------------------------------------------
 
@@ -1014,7 +1082,7 @@ insight_chart_5 <- function(df, industry_name, states, min_emp = 50) {
   hi   <- stats |> slice_max(median_wage, n = 1, with_ties = FALSE)
   lo   <- stats |> slice_min(median_wage, n = 1, with_ties = FALSE)
   wide <- stats |> slice_max(spread, n = 1, with_ties = FALSE)
-  best <- d |> filter(state_abbr == wide$state_abbr) |> slice_max(annual_avg_wkly_wage, n = 1, with_ties = FALSE)
+  best <- d |> filter(state_abbr == wide$state_abbr, !wage_anomaly) |> slice_max(annual_avg_wkly_wage, n = 1, with_ties = FALSE)
 
   between <- hi$median_wage / lo$median_wage     # best vs. worst state median
   txt <- sprintf("In %s, the same industry pays very differently depending on the county.", industry_name)
@@ -1069,7 +1137,12 @@ plot_chart_6 <- function(df, industry_name, min_emp = 50, width_px = 900, height
 insight_chart_6 <- function(df, industry_name, min_emp = 50) {
   d <- df |> filter(industry == industry_name)
   if (nrow(d) == 0) return("No county meets this employment floor.")
-  top3    <- d |> slice_max(annual_avg_wkly_wage, n = 3, with_ties = FALSE)
+  top3    <- d |> filter(!wage_anomaly) |> slice_max(annual_avg_wkly_wage, n = 3, with_ties = FALSE)
+  flagged <- d |> filter(wage_anomaly) |> arrange(desc(wage_vs_2023))
+  flagged_note <- if (nrow(flagged) > 0) {
+    sprintf(" Not ranked: %s. A jump that size is more likely a reporting anomaly or a one-off payment than typical pay (see the data audit on the first tab).",
+            anomaly_text(flagged))
+  } else ""
   regions <- d |> group_by(region) |> summarise(median_wage = median(annual_avg_wkly_wage), .groups = "drop") |> arrange(desc(median_wage))
   # Q5: is the pay concentrated in the largest counties? (all reporting counties of the industry, no floor)
   all_rows <- qcew_clean |> filter(industry == industry_name)
@@ -1089,9 +1162,9 @@ insight_chart_6 <- function(df, industry_name, min_emp = 50) {
             pct(share_big, 0), industry_name, pct(top100_total_share, 0), usd(big_yes$weighted_avg), usd(big_no$weighted_avg))
   }
 
-  sprintf("The median colored county pays %s a week, and the brightest counties are few: the top three are %s. By region, the median county pays the most in the %s (%s) and the least in the %s (%s). %s The grey areas are part of the story too: only %s of %s counties report this industry at all.",
+  sprintf("The median colored county pays %s a week, and the brightest counties are few: the top three are %s.%s By region, the median county pays the most in the %s (%s) and the least in the %s (%s). %s The grey areas are part of the story too: only %s of %s counties report this industry at all.",
           usd(median(d$annual_avg_wkly_wage)),
-          and_list(sprintf("%s (%s)", top3$county_label, usd(top3$annual_avg_wkly_wage))),
+          and_list(sprintf("%s (%s)", top3$county_label, usd(top3$annual_avg_wkly_wage))), flagged_note,
           regions$region[1], usd(regions$median_wage[1]),
           regions$region[nrow(regions)], usd(regions$median_wage[nrow(regions)]),
           q5, comma(nrow(all_rows)), comma(n_distinct(qcew_total$area_fips)))
@@ -1658,7 +1731,7 @@ ui <- dashboardPage(
             p(tags$b("Primary test (Q1): did real pay change? "),
               "H0: the average real hourly wage (in constant dollars) was the same in 2015-2019 and in 2021-2025, so any gap is just month-to-month noise. H1: the two averages differ. 2020 is left out because the spring 2020 spike in average pay came from low-paid workers losing their jobs, not from raises. Because monthly values follow each other closely, the months are not independent observations and the first p-value is too optimistic, so the second row repeats the test on yearly averages."),
             p(tags$b("Secondary test (Q3): openings and unemployment. "),
-              "H0: there is no linear association between the number of job openings and the unemployment rate (correlation = 0). H1: the correlation is not 0. Tested on all months and again on 2021 onward."),
+              "H0: there is no linear association between the number of job openings and the unemployment rate (correlation = 0). H1: the correlation is not 0. Tested on all months, on yearly averages (both series move slowly, so monthly values are not independent observations here either) and on 2021 onward."),
             tableOutput("hypothesis_test_table"),
             div(class = "insight", uiOutput("test_conclusion"))
           )
@@ -1692,7 +1765,7 @@ ui <- dashboardPage(
             # One control per predictor in the lm() formula; ranges follow the data
             selectInput("pred_industry", "Industry", choices = filter_choices, selected = "Information Tech Media"),
             numericInput("pred_estabs", "Number of establishments in the county (1 to 5,000)", value = 50, min = 1, max = 5000),
-            sliderInput("pred_wpe", "Workers per establishment", min = 2, max = 100, value = 10),
+            sliderInput("pred_wpe", "Workers per establishment", min = 1, max = 100, value = 10),
             uiOutput("pred_inputs_note")
           ),
           box(
@@ -1751,7 +1824,7 @@ server <- function(input, output, session) {
   # --- TAB 1 OUTPUTS (Overview & Data Audit) ---------------------------------
   output$intro_data <- renderUI({
     p(HTML(sprintf(
-      "<b>Data:</b> <code>bls_timeseries.csv</code> (%d national monthly series, %s to %s: hourly earnings, CPI, unemployment and JOLTS job flows) and <code>bls_qcew_county.csv</code> (2024 employment and wages for %d private industries in %s counties). <code>bls_qcew_us000.csv</code> holds BLS's own national totals, used to check our county sums. Research questions:",
+      "<b>Data:</b> <code>bls_timeseries.csv</code> (%d national monthly series, %s to %s: hourly earnings, CPI, unemployment and JOLTS job flows) and <code>bls_qcew_county.csv</code> (2024 employment and wages for %d private industries in %s counties). <code>bls_qcew_us000.csv</code> holds BLS's own national totals, used to check our county sums, and <code>bls_qcew_county_2023.csv</code> is used to spot implausible jumps. Research questions:",
       n_distinct(ts_raw$metric), fmt_month(min(ts_raw$date)), fmt_month(max(ts_raw$date)),
       n_distinct(qcew_clean$industry), comma(n_distinct(qcew_clean$area_fips))
     )), style = "color: #4a5568;")
@@ -1931,18 +2004,32 @@ server <- function(input, output, session) {
   output$hypothesis_test_table <- renderTable(hypothesis_tbl, striped = TRUE, width = "100%")
 
   output$test_conclusion <- renderUI({
-    means    <- my_test_summary                     # estimate1 = 2021-2025, estimate2 = 2015-2019
-    peak     <- ts_wide |> slice_max(Real_Wage, n = 1, with_ties = FALSE)
-    HTML(sprintf(
-      "<p><b>Conclusion (Q1): %s.</b> After adjusting for inflation into %s dollars, average hourly pay was %s higher in 2021-2025 (%s) than in 2015-2019 (%s), about %s more purchasing power per hour. A gap that size is far too large to be random month-to-month variation (%s), and it survives the stricter test on yearly averages (%s). The %s spike to %s, the highest value in the whole sample, is excluded with the rest of 2020 because it reflects who lost their jobs, not who got a raise.</p><p><b>Conclusion (Q3): %s for all months, %s for 2021 onward.</b> Over the full period, months with more job openings tend to have lower unemployment (r = %.2f, %s). Since 2021 the link is weak and not statistically significant (r = %.2f, %s): with %d months, a correlation that small cannot be told apart from zero, so openings alone say little about unemployment in the post-pandemic labor market.</p>",
+    means <- my_test_summary                     # estimate1 = 2021-2025, estimate2 = 2015-2019
+    peak  <- ts_wide |> slice_max(Real_Wage, n = 1, with_ties = FALSE)
+    q1 <- sprintf(
+      "<p><b>Conclusion (Q1): %s.</b> After adjusting for inflation into %s dollars, average hourly pay was %s higher in 2021-2025 (%s) than in 2015-2019 (%s), about %s more purchasing power per hour. A gap that size is far too large to be random month-to-month variation (%s), and it survives the stricter test on yearly averages (%s). The %s spike to %s, the highest value in the whole sample, is excluded with the rest of 2020 because it reflects who lost their jobs, not who got a raise.</p>",
       decision(means$p.value),
       fmt_month(cpi_base_date), usd(means$estimate, 0.01), usd(means$estimate1, 0.01), usd(means$estimate2, 0.01),
       pct(100 * means$estimate / means$estimate2), p_text(means$p.value), p_text(my_test_annual_summary$p.value),
-      fmt_month(peak$date), usd(peak$Real_Wage, 0.01),
-      decision(cor_all_summary$p.value), lower_first(decision(cor_post_summary$p.value)),
-      cor_all_summary$estimate, p_text(cor_all_summary$p.value),
-      cor_post_summary$estimate, p_text(cor_post_summary$p.value), as.integer(cor_post_summary$parameter + 2)
-    ))
+      fmt_month(peak$date), usd(peak$Real_Wage, 0.01)
+    )
+
+    # Q3: the headline depends on whether the result survives the yearly-average check
+    robust <- cor_annual_summary$p.value < 0.05
+    q3 <- sprintf(
+      "<p><b>Conclusion (Q3): %s</b> On monthly data, months with more job openings tend to have lower unemployment (r = %.2f, %s; %s). That p-value overstates the evidence: both series move slowly, so each month is nearly a copy of the one before (month-to-month correlation %.2f for openings and %.2f for unemployment), and %d such months carry far less information than %d independent observations would. With one value per year the correlation is about the same size (r = %.2f) but, with only %d years, %s (%s; %s). Since 2021 the monthly link is weak as well (r = %.2f, %s; %s). %s</p>",
+      if (robust) "the negative link holds up." else "the link is negative, but the evidence is not conclusive.",
+      cor_all_summary$estimate, p_text(cor_all_summary$p.value), lower_first(decision(cor_all_summary$p.value)),
+      openings_persistence, unemployment_persistence,
+      as.integer(cor_all_summary$parameter + 2), as.integer(cor_all_summary$parameter + 2),
+      cor_annual_summary$estimate, as.integer(cor_annual_summary$parameter + 2),
+      if (robust) "it is still statistically significant" else "it is not statistically significant",
+      p_text(cor_annual_summary$p.value), lower_first(decision(cor_annual_summary$p.value)),
+      cor_post_summary$estimate, p_text(cor_post_summary$p.value), lower_first(decision(cor_post_summary$p.value)),
+      if (robust) "More openings do go with lower unemployment in this period."
+      else "The data are consistent with \"more openings, lower unemployment\", but they are not strong enough to claim it."
+    )
+    HTML(paste0(q1, q3))
   })
 
   # ============================================================================
@@ -2036,8 +2123,9 @@ server <- function(input, output, session) {
   # Live prediction: only predict() is reactive; the model above is never refitted
   prediction <- reactive({
     validate(
-      need(is.numeric(input$pred_estabs) && !is.na(input$pred_estabs) && input$pred_estabs >= 1,
-           "Enter a number of establishments of 1 or more."),
+      need(is.numeric(input$pred_estabs) && !is.na(input$pred_estabs) &&
+             input$pred_estabs >= 1 && input$pred_estabs <= 5000,
+           "Enter a number of establishments between 1 and 5,000."),
       need(!is.null(input$pred_wpe) && !is.null(input$pred_industry), "Choose the prediction inputs.")
     )
     user_row <- tibble(
@@ -2053,24 +2141,64 @@ server <- function(input, output, session) {
          pi_low  = exp(pi[1, "lwr"]), pi_high = exp(pi[1, "upr"]))
   })
 
-  output$pred_inputs_note <- renderUI({
+  # Range of each input actually seen in the chosen industry (middle 98% of counties)
+  input_ranges <- reactive({
     d <- qcew_clean |> filter(industry == input$pred_industry)
+    list(estabs = quantile(d$annual_avg_estabs, c(0.01, 0.99)),
+         wpe    = quantile(d$workers_per_estab, c(0.01, 0.99)),
+         # size of the county where the "middle" worker of this industry works
+         half_of_workers_above = {
+           sizes <- sort(d$annual_avg_emplvl)
+           sizes[which(cumsum(sizes) >= sum(sizes) / 2)[1]]
+         })
+  })
+
+  output$pred_inputs_note <- renderUI({
+    r <- input_ranges()
     p(HTML(sprintf(
       "In %s, the middle 98%% of counties have %s to %s establishments and %.0f to %.0f workers per establishment. Inputs outside those ranges are extrapolations.",
       input$pred_industry,
-      comma(quantile(d$annual_avg_estabs, 0.01), accuracy = 1), comma(quantile(d$annual_avg_estabs, 0.99), accuracy = 1),
-      quantile(d$workers_per_estab, 0.01), quantile(d$workers_per_estab, 0.99)
+      comma(r$estabs[[1]], accuracy = 1), comma(r$estabs[[2]], accuracy = 1), r$wpe[[1]], r$wpe[[2]]
     )), style = "font-size: 12px; color: #64748b; margin-bottom: 0;")
   })
 
   output$pred_table <- renderTable({
     pr    <- prediction()
+    r     <- input_ranges()
     bench <- task3_tbl |> filter(industry == input$pred_industry)
+    jobs  <- input$pred_estabs * input$pred_wpe
+
+    # Say plainly when the inputs are outside what the data cover for this industry
+    outside <- c(
+      if (input$pred_estabs < r$estabs[[1]] || input$pred_estabs > r$estabs[[2]])
+        sprintf("%s establishments (typical: %s to %s)", comma(input$pred_estabs),
+                comma(r$estabs[[1]], accuracy = 1), comma(r$estabs[[2]], accuracy = 1)),
+      if (input$pred_wpe < r$wpe[[1]] || input$pred_wpe > r$wpe[[2]])
+        sprintf("%s workers per establishment (typical: %.0f to %.0f)", comma(input$pred_wpe), r$wpe[[1]], r$wpe[[2]])
+    )
+    typical <- if (length(outside) == 0) {
+      "Yes: both inputs are inside the middle 98% of counties in this industry"
+    } else {
+      paste0("No, this is an extrapolation: ", paste(outside, collapse = " and "),
+             ". Treat the prediction with extra caution")
+    }
+    # The average worker is in a far larger county than most inputs describe: explain the gap
+    # whenever the county described here is less than half that size
+    vs_worker <- if (jobs < r$half_of_workers_above / 2) {
+      sprintf("%s (prediction is %s. Not a like-for-like comparison: half of this industry's workers are in counties with at least %s such jobs, against %s here)",
+              usd(bench$weighted_avg), pct_sign(100 * (pr$fit / bench$weighted_avg - 1)),
+              comma(r$half_of_workers_above), comma(jobs))
+    } else {
+      sprintf("%s (prediction is %s vs. the average worker)", usd(bench$weighted_avg),
+              pct_sign(100 * (pr$fit / bench$weighted_avg - 1)))
+    }
+
     tibble(
       Metric = c(
         "Predicted average weekly wage",
         "95% confidence interval (average of all counties like this)",
         "95% prediction interval (one single county like this)",
+        "Are these inputs typical for the industry?",
         "Benchmark: actual median county in this industry",
         "Benchmark: actual average worker in this industry",
         "Implied county employment in this industry"
@@ -2079,23 +2207,25 @@ server <- function(input, output, session) {
         usd(pr$fit),
         sprintf("%s to %s", usd(pr$ci_low), usd(pr$ci_high)),
         sprintf("%s to %s", usd(pr$pi_low), usd(pr$pi_high)),
+        typical,
         sprintf("%s (prediction is %s vs. the median county)", usd(bench$county_median),
                 pct_sign(100 * (pr$fit / bench$county_median - 1))),
-        sprintf("%s (prediction is %s vs. the average worker)", usd(bench$weighted_avg),
-                pct_sign(100 * (pr$fit / bench$weighted_avg - 1))),
+        vs_worker,
         sprintf("%s establishments x %s workers = %s workers", comma(input$pred_estabs),
-                comma(input$pred_wpe), comma(input$pred_estabs * input$pred_wpe))
+                comma(input$pred_wpe), comma(jobs))
       )
     )
   }, striped = TRUE, width = "100%")
 
   output$pred_note <- renderUI({
-    pr <- prediction()
+    pr    <- prediction()
+    small <- my_lm_aug$annual_avg_emplvl < 50
     HTML(sprintf(
-      "The confidence interval (%s to %s) is about the <i>average</i> wage of all counties with these inputs; it is narrow because the model is fitted on %s rows. The prediction interval (%s to %s) is about <i>one</i> county, and its top is %.1f times its bottom: counties in the same industry and of the same size still differ by about %s either way (residual standard error %.3f log points). Quoting only the confidence interval would make the prediction look far more precise than it is.",
+      "The confidence interval (%s to %s) is about the <i>average</i> wage of all counties with these inputs; it is narrow because the model is fitted on %s rows. The prediction interval (%s to %s) is about <i>one</i> county, and its top is %.1f times its bottom: counties in the same industry and of the same size still differ by about %s either way (residual standard error %.3f log points). Quoting only the confidence interval would make the prediction look far more precise than it is. Both intervals also assume the same spread for every county, which the residual plot below contradicts: rows with fewer than 50 workers scatter more (residual SD %.2f against %.2f), so for a small county the real range is wider than shown and for a large one it is narrower.",
       usd(pr$ci_low), usd(pr$ci_high), comma(my_lm_glance$nobs),
       usd(pr$pi_low), usd(pr$pi_high), pr$pi_high / pr$pi_low,
-      pct(100 * (exp(my_lm_glance$sigma) - 1), 0), my_lm_glance$sigma
+      pct(100 * (exp(my_lm_glance$sigma) - 1), 0), my_lm_glance$sigma,
+      sd(my_lm_aug$.resid[small]), sd(my_lm_aug$.resid[!small])
     ))
   })
 
@@ -2139,10 +2269,15 @@ server <- function(input, output, session) {
       group_by(tenth = ntile(.fitted, 10)) |>
       summarise(mean_resid = mean(.resid), .groups = "drop")
     HTML(sprintf(
-      "<b>Linearity:</b> the residuals center on zero along the whole range of fitted wages with no curve (the average residual stays within %.2f log points of zero in every tenth of the fitted values), so the log-log form is reasonable. The vertical stripes are the %d industries. <b>Spread:</b> it is not constant. Rows with fewer than 50 workers (orange) have a residual standard deviation of %.2f log points against %.2f for larger ones, so predictions for tiny county-industries are much less reliable. <b>Outliers:</b> %s of rows miss by more than 0.5 log points (a factor of %.2f); the largest miss is %s in %s, which paid %s a week against a predicted %s. <b>Limitations:</b> county-industry cells that BLS keeps confidential are missing, so the model only describes cells large enough to be published; it has no cost-of-living or regional term and uses a single year; the coefficients describe associations, not causes.",
+      "<b>Linearity:</b> the residuals center on zero along the whole range of fitted wages with no curve (the average residual stays within %.2f log points of zero in every tenth of the fitted values), so the log-log form is reasonable. The vertical stripes are the %d industries. <b>Spread:</b> it is not constant. Rows with fewer than 50 workers (orange) have a residual standard deviation of %.2f log points against %.2f for larger ones, so predictions for tiny county-industries are much less reliable. <b>Outliers:</b> %s of rows miss by more than 0.5 log points (a factor of %.2f); the largest miss is %s in %s, which paid %s a week against a predicted %s.%s <b>Limitations:</b> county-industry cells that BLS keeps confidential are missing, so the model only describes cells large enough to be published; it has no cost-of-living or regional term and uses a single year; the coefficients describe associations, not causes.",
       max(abs(by_tenth$mean_resid)), n_distinct(qcew_clean$industry), sd(my_lm_aug$.resid[small]), sd(my_lm_aug$.resid[!small]),
       pct(100 * mean(abs(my_lm_aug$.resid) > 0.5)), exp(0.5),
-      worst$industry, worst$county_label, usd(worst$annual_avg_wkly_wage), usd(exp(worst$.fitted))
+      worst$industry, worst$county_label, usd(worst$annual_avg_wkly_wage), usd(exp(worst$.fitted)),
+      if (worst$wage_anomaly) {
+        sprintf(" That is not a modelling failure: the same county and industry paid %s a week in 2023, so the 2024 figure (%s times higher) is almost certainly a reporting anomaly or a one-off payment. It is one of %d values flagged in the data audit; all are kept, and each is a single row among %s.",
+                usd(worst$wkly_wage_2023), formatC(worst$wage_vs_2023, format = "f", digits = 1),
+                nrow(wage_anomalies), comma(nrow(my_lm_aug)))
+      } else ""
     ))
   })
 
@@ -2165,9 +2300,13 @@ server <- function(input, output, session) {
         pct_sign(g15[["Avg_Hourly_Earnings_Private"]]), compare_costs_to_pay(g15),
         pct_sign(g20[["Avg_Hourly_Earnings_Private"]]), compare_costs_to_pay(g20)))),
       tags$li(HTML(sprintf(
-        "<b>Strong, and over.</b> Quits per layoff peaked at %.2f in %s (2019 average: %.2f) and were back to %.2f by %s. Openings and unemployment are negatively correlated over the whole period (r = %.2f, %s) but not significantly since 2021 (r = %.2f, %s).",
+        "<b>Strong, and over.</b> Quits per layoff peaked at %.2f in %s (2019 average: %.2f) and were back to %.2f by %s. Unemployment does tend to be lower when openings are higher (r = %.2f on monthly data), %s (r = %.2f, %s), and since 2021 the monthly link is weak (r = %.2f, %s).",
         q2l_peak$quits_to_layoffs, fmt_month(q2l_peak$date), q2l_2019, last_month$quits_to_layoffs, fmt_month(last_month$date),
-        cor_all_summary$estimate, p_text(cor_all_summary$p.value), cor_post_summary$estimate, p_text(cor_post_summary$p.value)))),
+        cor_all_summary$estimate,
+        if (cor_annual_summary$p.value < 0.05) "and the link is still significant with one value per year"
+        else "but the evidence is not conclusive: with one value per year the link is not statistically significant",
+        cor_annual_summary$estimate, p_text(cor_annual_summary$p.value),
+        cor_post_summary$estimate, p_text(cor_post_summary$p.value)))),
       tags$li(HTML(sprintf(
         "<b>A lot, and industry explains most of it.</b> In %s alone, a county at the 90th percentile pays %s a week against %s at the 10th (counties with at least 50 workers). Industry alone explains %s of the variation in log weekly wages across all county-industry rows; adding business size raises that to %s.",
         top$industry, usd(wage_range$p90), usd(wage_range$p10),

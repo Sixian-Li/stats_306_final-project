@@ -56,7 +56,7 @@ All data comes from the U.S. Bureau of Labor Statistics. The first four files ar
 | `bls_qcew_county.csv` | County employment, establishments and wages, 2024 annual, total plus 12 private NAICS sectors | 30,624 |
 | `bls_oews_national.csv` | Occupational employment and wage percentiles, U.S., May 2024 | 1,403 |
 | `bls_oews_msa.csv` | Same, for 393 metro areas | 150,176 |
-| `bls_qcew_county_2023.csv` | Same layout as the 2024 QCEW file, for 2023 | 32,252 |
+| `bls_qcew_county_2023.csv` | Same layout as the 2024 QCEW file, for 2023; `app.R` uses it only to flag implausible year-over-year jumps in weekly wages | 32,252 |
 | `bls_qcew_county_2024q1.csv` | QCEW 2024 Q1 (quarterly columns: `qtrly_estabs`, `month1..3_emplvl`, `avg_wkly_wage`) | 32,020 |
 | `bls_oews_state.csv` | OEWS for 50 states, DC and territories | 37,609 |
 | `bls_oews_nonmetro.csv` | OEWS for 137 nonmetropolitan areas | 48,828 |
